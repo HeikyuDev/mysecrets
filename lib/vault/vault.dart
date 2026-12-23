@@ -6,6 +6,10 @@ import 'crypto/vault_header.dart';
 import 'crypto/vault_random.dart';
 
 class Vault {
+  static const int maxIterations = 10;
+  static const int maxMemoryKiB = 128 * 1024;
+  static const int maxLanes = 4;
+
   Vault._();
 
   static Uint8List newDek() => VaultRandom.dek();
@@ -48,6 +52,7 @@ class Vault {
     required Uint8List vaultFile,
   }) {
     final header = VaultHeader.decode(vaultFile);
+    _checkKdfBounds(header);
     const dekLengthWithNonceAndTag = 12 + 32 + 16;
     if (vaultFile.length < header.encode().length + dekLengthWithNonceAndTag) {
       throw VaultCipherException('vault file truncated');
@@ -63,6 +68,21 @@ class Vault {
     final sealedDek =
         Uint8List.sublistView(vaultFile, headerLength, headerLength + 12 + 32 + 16);
     return VaultCipher.decrypt(key: kek, sealed: sealedDek);
+  }
+
+  /// The header is read before anything is authenticated, so a crafted file
+  /// must not be able to request an absurd amount of memory or work.
+  static void _checkKdfBounds(VaultHeader header) {
+    final valid = header.iterations >= 1 &&
+        header.iterations <= maxIterations &&
+        header.lanes >= 1 &&
+        header.lanes <= maxLanes &&
+        header.memoryKiB >= 8 * header.lanes &&
+        header.memoryKiB <= maxMemoryKiB &&
+        header.salt.length >= 8;
+    if (!valid) {
+      throw VaultHeaderException('unsupported key derivation parameters');
+    }
   }
 
   static Uint8List unsealPayload({

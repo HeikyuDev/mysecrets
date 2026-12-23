@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:mysecrets/vault/crypto/crypto_worker.dart';
 import 'package:mysecrets/vault/crypto/key_derivation_service.dart';
 import 'package:mysecrets/vault/crypto/vault_cipher.dart';
 import 'package:mysecrets/vault/crypto/vault_random.dart';
@@ -16,6 +17,8 @@ class KeyManagerException implements Exception {
 }
 
 class KeyManager {
+  static const int _saltLength = 16;
+
   final VaultKeyStore _keyStore;
 
   KeyManager(this._keyStore);
@@ -28,14 +31,7 @@ class KeyManager {
     }
     final salt = KeyDerivationService.newSalt();
     final dek = VaultRandom.dek();
-    final kek = KeyDerivationService.deriveKek(
-      masterPassphrase: masterPassphrase,
-      salt: salt,
-      iterations: defaultIterations,
-      memoryKiB: defaultMemoryKiB,
-      lanes: defaultLanes,
-    );
-    final sealedDek = VaultCipher.encrypt(key: kek, plaintext: dek);
+    final sealedDek = await _wrapDek(masterPassphrase, salt, dek);
     await _keyStore.save(
         VaultKeyStore.wrappedDekKey,
         Uint8List.fromList([
@@ -45,6 +41,7 @@ class KeyManager {
     return dek;
   }
 
+  /// Returns the DEK. Throws [VaultCipherException] on a wrong passphrase.
   Future<Uint8List> unlock({
     required String masterPassphrase,
   }) async {
@@ -52,18 +49,14 @@ class KeyManager {
     if (stored == null) {
       throw KeyManagerException('vault not initialized');
     }
-    const saltLength = 16;
-    final salt = Uint8List.sublistView(stored, 0, saltLength);
-    final sealedDek =
-        Uint8List.sublistView(stored, saltLength);
-    final kek = KeyDerivationService.deriveKek(
-      masterPassphrase: masterPassphrase,
-      salt: salt,
-      iterations: defaultIterations,
-      memoryKiB: defaultMemoryKiB,
-      lanes: defaultLanes,
+    if (stored.length <= _saltLength) {
+      throw KeyManagerException('stored vault key is corrupted');
+    }
+    return _unwrapDek(
+      masterPassphrase,
+      Uint8List.fromList(Uint8List.sublistView(stored, 0, _saltLength)),
+      Uint8List.fromList(Uint8List.sublistView(stored, _saltLength)),
     );
-    return VaultCipher.decrypt(key: kek, sealed: sealedDek);
   }
 
   Future<bool> isInitialized() async =>
@@ -72,4 +65,27 @@ class KeyManager {
   Future<void> destroy() async {
     await _keyStore.delete(VaultKeyStore.wrappedDekKey);
   }
+
+  static Future<Uint8List> _wrapDek(
+          String masterPassphrase, Uint8List salt, Uint8List dek) =>
+      runCrypto(() => VaultCipher.encrypt(
+            key: _deriveKek(masterPassphrase, salt),
+            plaintext: dek,
+          ));
+
+  static Future<Uint8List> _unwrapDek(
+          String masterPassphrase, Uint8List salt, Uint8List sealedDek) =>
+      runCrypto(() => Uint8List.fromList(VaultCipher.decrypt(
+            key: _deriveKek(masterPassphrase, salt),
+            sealed: sealedDek,
+          )));
+
+  static Uint8List _deriveKek(String masterPassphrase, Uint8List salt) =>
+      KeyDerivationService.deriveKek(
+        masterPassphrase: masterPassphrase,
+        salt: salt,
+        iterations: defaultIterations,
+        memoryKiB: defaultMemoryKiB,
+        lanes: defaultLanes,
+      );
 }

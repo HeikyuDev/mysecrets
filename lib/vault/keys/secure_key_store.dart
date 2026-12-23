@@ -11,7 +11,9 @@ class SecureKeyStore implements VaultKeyStore {
   SecureKeyStore({FlutterSecureStorage? storage})
       : _storage = storage ??
             const FlutterSecureStorage(
-                aOptions: AndroidOptions(),
+                // The plugin default erases everything on a read error, which
+                // would destroy the only copy of the wrapped vault key.
+                aOptions: AndroidOptions(resetOnError: false),
                 iOptions: IOSOptions(
                     accessibility:
                         KeychainAccessibility.first_unlock_this_device));

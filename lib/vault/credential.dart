@@ -29,18 +29,25 @@ class Credential {
     String? password,
     String? notes,
     int? rotationPolicyDays,
+    DateTime? updatedAtUtc,
+    DateTime? lastChangedUtc,
+    bool clearNotes = false,
+    bool clearRotationPolicy = false,
   }) =>
       Credential(
         id: id,
         platform: platform ?? this.platform,
         username: username ?? this.username,
         password: password ?? this.password,
-        notes: notes ?? this.notes,
-        rotationPolicyDays: rotationPolicyDays ?? this.rotationPolicyDays,
+        notes: clearNotes ? null : notes ?? this.notes,
+        rotationPolicyDays: clearRotationPolicy
+            ? null
+            : rotationPolicyDays ?? this.rotationPolicyDays,
         createdAtUtc: createdAtUtc,
-        updatedAtUtc: updatedAtUtc,
-        lastChangedUtc: lastChangedUtc,
+        updatedAtUtc: updatedAtUtc ?? this.updatedAtUtc,
+        lastChangedUtc: lastChangedUtc ?? this.lastChangedUtc,
       );
+
   String toJson() => jsonEncode({
         'id': id,
         'platform': platform,

@@ -1,8 +1,9 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import '../vault.dart';
 import '../credential.dart';
+import '../crypto/crypto_worker.dart';
+import '../vault.dart';
 
 class VaultExportService {
   VaultExportService._();
@@ -24,12 +25,9 @@ class VaultExportService {
     );
   }
 
-  /// Restores the credential list from a .mysenc image.
+  /// Restores the credential list from a .mysenc image, timestamps included.
   /// Throws VaultCipherException on wrong passphrase or tampered file,
-  /// VaultHeaderException on unsupported format version.
-  /// Content is recovered 1:1; timestamps are reset on import by the caller
-  /// (VaultService.addCredential stamps fresh metadata) so rotation age is
-  /// unknown after a device change — lastChanged starts now.
+  /// VaultHeaderException on an unsupported or malformed header.
   static List<Credential> restore({
     required String masterPassphrase,
     required Uint8List vaultFile,
@@ -41,4 +39,20 @@ class VaultExportService {
     final list = jsonDecode(utf8.decode(payload)) as List<dynamic>;
     return list.map((e) => Credential.fromJson(jsonEncode(e))).toList();
   }
+
+  /// [export] on a background isolate.
+  static Future<Uint8List> exportInBackground({
+    required String masterPassphrase,
+    required List<Credential> credentials,
+  }) =>
+      runCrypto(() => export(
+          masterPassphrase: masterPassphrase, credentials: credentials));
+
+  /// [restore] on a background isolate.
+  static Future<List<Credential>> restoreInBackground({
+    required String masterPassphrase,
+    required Uint8List vaultFile,
+  }) =>
+      runCrypto(() =>
+          restore(masterPassphrase: masterPassphrase, vaultFile: vaultFile));
 }
