@@ -1,61 +1,161 @@
-import 'dart:typed_data';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../access/biometric_port.dart';
 import '../../access/gate_controller.dart';
+import '../../access/pin_service.dart';
+import '../../app/vault_controller.dart';
+import '../../vault/vault_service.dart';
+import '../widgets/busy_button.dart';
+import '../widgets/secret_field.dart';
+import 'unlock_screen.dart';
 
 class GateScreen extends StatefulWidget {
-  final GateController gate;
-  final Future<bool> Function(Uint8List dek) onDekReady;
+  final VaultController controller;
 
-  const GateScreen({super.key, required this.gate, required this.onDekReady});
+  const GateScreen({super.key, required this.controller});
 
   @override
   State<GateScreen> createState() => _GateScreenState();
 }
 
-class _GateScreenState extends State<GateScreen> {
+class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
   final _pin = TextEditingController();
+  Timer? _countdown;
   bool _busy = false;
-  bool _biometricsAvailable = false;
-  int? _retryAfterSeconds;
+  bool _usePassphrase = false;
+  bool _pinDisabled = false;
+  int _waitSeconds = 0;
+  String? _error;
+
+  GateController get _gate => widget.controller.gate;
+  bool get _biometrics => widget.controller.biometricsAvailable;
 
   @override
   void initState() {
     super.initState();
-    _loadBiometricsAvailability();
-  }
-
-  Future<void> _loadBiometricsAvailability() async {
-    final ok = await widget.gate.canUseBiometrics;
-    if (mounted) setState(() => _biometricsAvailable = ok);
-  }
-
-  Future<void> _handleGate(Future<GateDecision> Function() action) async {
-    setState(() {
-      _busy = true;
-      _retryAfterSeconds = null;
-    });
-    final decision = await action();
-    if (!mounted) return;
-    setState(() => _busy = false);
-    if (decision.unlocked) {
-      final dek = await widget.gate.retrieveDekForUnlock();
-      if (dek != null) {
-        await widget.onDekReady(dek);
-      }
-      return;
-    }
-    setState(() {
-      _retryAfterSeconds = decision.retryAfterSeconds > 0
-          ? decision.retryAfterSeconds
-          : null;
-      _pin.clear();
-    });
+    WidgetsBinding.instance.addObserver(this);
+    _loadPinStatus();
+    // Covers being built after the app was resumed; the lifecycle callback
+    // covers being built before.
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => _promptBiometricsIfOffered());
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _promptBiometricsIfOffered();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _countdown?.cancel();
+    _pin.dispose();
+    super.dispose();
+  }
+
+  void _promptBiometricsIfOffered() {
+    final state = WidgetsBinding.instance.lifecycleState;
+    final visible = state == null || state == AppLifecycleState.resumed;
+    if (!mounted || !visible || _busy || _usePassphrase) return;
+    if (widget.controller.takeBiometricOffer()) _submitBiometrics();
+  }
+
+  Future<void> _loadPinStatus() async {
+    try {
+      final disabled = await _gate.isPinDisabled();
+      final wait = await _gate.pinRetryAfterSeconds();
+      if (!mounted) return;
+      _pinDisabled = disabled;
+      _startCountdown(wait);
+    } catch (_) {
+      // The next PIN attempt reads the wait again and reports the problem.
+    }
+  }
+
+  void _startCountdown(int seconds) {
+    _countdown?.cancel();
+    setState(() => _waitSeconds = seconds);
+    if (seconds <= 0) return;
+    _countdown = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_waitSeconds <= 1) timer.cancel();
+      setState(() => _waitSeconds--);
+    });
+  }
+
+  Future<void> _attempt(Future<GateDecision> Function() action) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    String? error;
+    var wait = 0;
+    try {
+      final decision = await action();
+      wait = decision.retryAfterSeconds;
+      if (decision.pinDisabled) _pinDisabled = true;
+      if (!decision.unlocked) error = _messageFor(decision);
+    } on QuickUnlockUnavailableException {
+      error = 'Quick unlock is no longer available. '
+          'Use your master passphrase.';
+    } on VaultLockedException {
+      error = 'Locked before finishing. Try again.';
+    } catch (_) {
+      error = 'Could not open the vault. Try again or use your '
+          'master passphrase.';
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _error = error;
+      _pin.clear();
+    });
+    if (wait > 0) _startCountdown(wait);
+  }
+
+  String? _pinError() {
+    if (_pinDisabled) {
+      return 'PIN is turned off after ${GateController.maxPinAttempts} wrong '
+          'attempts. Use ${_biometrics ? 'biometrics or ' : ''}your master '
+          'passphrase.';
+    }
+    if (_waitSeconds > 0) {
+      return '${_error ?? 'Too many attempts'} — wait $_waitSeconds s';
+    }
+    return _error;
+  }
+
+  String? _messageFor(GateDecision decision) => switch (decision.biometric) {
+        null => 'Wrong PIN',
+        BiometricResult.success || BiometricResult.canceled => null,
+        BiometricResult.failed => 'Biometrics not recognized. Use your PIN.',
+        BiometricResult.lockedOut =>
+          'Biometrics are locked after too many attempts. Use your PIN.',
+        BiometricResult.permanentlyUnavailable =>
+          'Biometrics are not available right now. Use your PIN.',
+      };
+
+  Future<void> _submitPin() async {
+    if (_pinDisabled || _waitSeconds > 0 || _pin.text.length != PinService.pinLength) return;
+    final pin = _pin.text;
+    await _attempt(() => widget.controller.unlockWithPin(pin));
+  }
+
+  Future<void> _submitBiometrics() =>
+      _attempt(widget.controller.unlockWithBiometrics);
+
+  @override
   Widget build(BuildContext context) {
+    if (_usePassphrase) {
+      return UnlockScreen(
+        onUnlock: (p) => widget.controller.unlock(masterPassphrase: p),
+        onUsePin: () => setState(() => _usePassphrase = false),
+      );
+    }
+    final pinBlocked = _pinDisabled || _waitSeconds > 0;
     return Scaffold(
       body: SafeArea(
         child: Center(
@@ -68,31 +168,22 @@ class _GateScreenState extends State<GateScreen> {
                 Text('Unlock mySecrets',
                     style: Theme.of(context).textTheme.headlineSmall),
                 const SizedBox(height: 24),
-                TextField(
+                PinField(
                   controller: _pin,
-                  obscureText: true,
-                  keyboardType: TextInputType.number,
-                  maxLength: 6,
-                  readOnly: _busy,
-                  onSubmitted: (_) => _submitPin(),
-                  decoration: InputDecoration(
-                    labelText: 'PIN',
-                    errorText: _retryAfterSeconds == null
-                        ? null
-                        : 'Too many attempts — wait $_retryAfterSeconds s',
-                  ),
+                  label: 'PIN',
+                  enabled: !_busy && !pinBlocked,
+                  errorText: _pinError(),
+                  onChanged: (v) {
+                    if (v.length == PinService.pinLength) _submitPin();
+                  },
                 ),
                 const SizedBox(height: 16),
-                FilledButton(
-                  onPressed: _busy ? null : _submitPin,
-                  child: _busy
-                      ? const SizedBox(
-                          height: 20,
-                          width: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Text('Unlock with PIN'),
+                BusyButton(
+                  busy: _busy,
+                  label: 'Unlock with PIN',
+                  onPressed: pinBlocked ? null : _submitPin,
                 ),
-                if (_biometricsAvailable) ...[
+                if (_biometrics) ...[
                   const SizedBox(height: 16),
                   OutlinedButton.icon(
                     onPressed: _busy ? null : _submitBiometrics,
@@ -100,20 +191,18 @@ class _GateScreenState extends State<GateScreen> {
                     label: const Text('Use biometrics'),
                   ),
                 ],
+                const SizedBox(height: 8),
+                TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () => setState(() => _usePassphrase = true),
+                  child: const Text('Use master passphrase'),
+                ),
               ],
             ),
           ),
         ),
       ),
     );
-  }
-
-  Future<void> _submitPin() async {
-    if (_pin.text.length != 6) return;
-    await _handleGate(() => widget.gate.unlockWithPin(_pin.text));
-  }
-
-  Future<void> _submitBiometrics() async {
-    await _handleGate(widget.gate.unlockWithBiometrics);
   }
 }

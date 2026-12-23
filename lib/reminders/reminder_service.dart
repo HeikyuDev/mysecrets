@@ -15,6 +15,9 @@ class ReminderService {
 
   ReminderService({required this._notifier});
 
+  /// Removes any reminder already posted for [credentialId].
+  Future<void> clear(String credentialId) => _notifier.clearFor(credentialId);
+
   /// Returns the ids considered due and posts one notification per due
   /// credential. Week re-notification is the app layer's responsibility to
   /// re-invoke periodically; this method is idempotent per invocation.

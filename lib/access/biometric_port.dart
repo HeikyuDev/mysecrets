@@ -10,27 +10,51 @@ abstract class BiometricPort {
   Future<BiometricResult> authenticate({required String reason});
 }
 
-enum BiometricResult { success, failed, permanentlyUnavailable }
+enum BiometricResult {
+  success,
+  failed,
+  canceled,
+  lockedOut,
+  permanentlyUnavailable,
+}
 
 class LocalAuthBiometricPort implements BiometricPort {
-  LocalAuthBiometricPort();
+  final LocalAuthentication _auth;
+
+  LocalAuthBiometricPort({LocalAuthentication? auth})
+      : _auth = auth ?? LocalAuthentication();
 
   @override
   Future<bool> canUseBiometrics() async {
-    final auth = LocalAuthentication();
-    return await auth.canCheckBiometrics && await auth.isDeviceSupported();
+    try {
+      return (await _auth.getAvailableBiometrics()).isNotEmpty;
+    } catch (_) {
+      return false;
+    }
   }
 
   @override
   Future<BiometricResult> authenticate({required String reason}) async {
-    final auth = LocalAuthentication();
     try {
-      final ok = await auth.authenticate(
+      final ok = await _auth.authenticate(
         localizedReason: reason,
         sensitiveTransaction: true,
         biometricOnly: true,
       );
       return ok ? BiometricResult.success : BiometricResult.failed;
+    } on LocalAuthException catch (e) {
+      return switch (e.code) {
+        LocalAuthExceptionCode.userCanceled ||
+        LocalAuthExceptionCode.systemCanceled ||
+        LocalAuthExceptionCode.timeout ||
+        LocalAuthExceptionCode.userRequestedFallback ||
+        LocalAuthExceptionCode.authInProgress =>
+          BiometricResult.canceled,
+        LocalAuthExceptionCode.temporaryLockout ||
+        LocalAuthExceptionCode.biometricLockout =>
+          BiometricResult.lockedOut,
+        _ => BiometricResult.permanentlyUnavailable,
+      };
     } catch (_) {
       return BiometricResult.permanentlyUnavailable;
     }

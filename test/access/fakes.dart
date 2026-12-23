@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:mysecrets/access/biometric_port.dart';
@@ -18,6 +19,20 @@ class InMemoryQuickUnlockStore implements QuickUnlockStore {
 
   @override
   Future<void> clear() async => _dek = null;
+}
+
+/// Leaves the prompt open until the test answers it.
+class PendingBiometricPort implements BiometricPort {
+  final prompts = <Completer<BiometricResult>>[];
+
+  @override
+  Future<bool> canUseBiometrics() async => true;
+
+  @override
+  Future<BiometricResult> authenticate({required String reason}) {
+    prompts.add(Completer());
+    return prompts.last.future;
+  }
 }
 
 class StubBiometricPort implements BiometricPort {

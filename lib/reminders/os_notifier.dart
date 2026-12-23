@@ -9,22 +9,36 @@ import 'reminder_service.dart';
 class OsNotifier implements NotifierPort {
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
-  bool _initialized = false;
+  Future<void>? _initialization;
+  bool _permissionRequested = false;
 
   static const String _channelId = 'rotation_reminders';
 
   Future<void> initialize() async {
-    if (_initialized) return;
+    try {
+      await (_initialization ??= _initializePlugin());
+    } catch (_) {
+      _initialization = null;
+      rethrow;
+    }
+  }
+
+  Future<void> _initializePlugin() async {
     const init = InitializationSettings(
       android: AndroidInitializationSettings('@mipmap/ic_launcher'),
       iOS: DarwinInitializationSettings(),
     );
     await _plugin.initialize(settings: init);
+  }
+
+  /// Asked for only when there is something to show, not on first launch.
+  Future<void> _requestPermission() async {
+    if (_permissionRequested) return;
+    _permissionRequested = true;
     await _plugin
         .resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin>()
         ?.requestNotificationsPermission();
-    _initialized = true;
   }
 
   int _idFor(String credentialId) {
@@ -35,6 +49,7 @@ class OsNotifier implements NotifierPort {
   @override
   Future<void> notify(Credential credential, int daysOverdue) async {
     await initialize();
+    await _requestPermission();
     const details = NotificationDetails(
       android: AndroidNotificationDetails(
         _channelId,
@@ -43,6 +58,8 @@ class OsNotifier implements NotifierPort {
             'Reminds you when a stored password is due for rotation',
         importance: Importance.max,
         priority: Priority.high,
+        // Keeps the platform name off the lock screen.
+        visibility: NotificationVisibility.private,
       ),
     );
     await _plugin.show(
@@ -58,6 +75,7 @@ class OsNotifier implements NotifierPort {
 
   @override
   Future<void> clearFor(String credentialId) async {
+    await initialize();
     await _plugin.cancel(id: _idFor(credentialId));
   }
 }

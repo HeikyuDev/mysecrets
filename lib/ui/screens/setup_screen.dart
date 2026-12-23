@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../widgets/busy_button.dart';
+import '../widgets/secret_field.dart';
+
 class SetupScreen extends StatefulWidget {
   final Future<void> Function(String masterPassphrase) onSetup;
 
@@ -13,9 +16,15 @@ class _SetupScreenState extends State<SetupScreen> {
   final _formKey = GlobalKey<FormState>();
   final _pass = TextEditingController();
   final _confirm = TextEditingController();
-  bool _obscure = true;
   bool _acceptedDataLoss = false;
   bool _busy = false;
+
+  @override
+  void dispose() {
+    _pass.dispose();
+    _confirm.dispose();
+    super.dispose();
+  }
 
   double get _strength {
     final p = _pass.text;
@@ -54,11 +63,12 @@ class _SetupScreenState extends State<SetupScreen> {
     setState(() => _busy = true);
     try {
       await widget.onSetup(_pass.text);
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
         setState(() => _busy = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Setup failed: $e')),
+          const SnackBar(
+              content: Text('Could not create the vault. Try again.')),
         );
       }
     }
@@ -86,19 +96,11 @@ class _SetupScreenState extends State<SetupScreen> {
                     'mySecrets cannot recover it — there is no reset.',
                   ),
                   const SizedBox(height: 24),
-                  TextFormField(
+                  SecretField(
                     controller: _pass,
-                    obscureText: _obscure,
+                    label: 'Master passphrase',
                     validator: _passValidator,
                     onChanged: (_) => setState(() {}),
-                    decoration: InputDecoration(
-                      labelText: 'Master passphrase',
-                      suffixIcon: IconButton(
-                        icon: Icon(
-                            _obscure ? Icons.visibility_off : Icons.visibility),
-                        onPressed: () => setState(() => _obscure = !_obscure),
-                      ),
-                    ),
                   ),
                   const SizedBox(height: 12),
                   LinearProgressIndicator(value: _strength),
@@ -109,13 +111,10 @@ class _SetupScreenState extends State<SetupScreen> {
                         : 'Strong enough',
                   ),
                   const SizedBox(height: 16),
-                  TextFormField(
+                  SecretField(
                     controller: _confirm,
-                    obscureText: _obscure,
+                    label: 'Confirm passphrase',
                     validator: _passValidator,
-                    decoration: const InputDecoration(
-                      labelText: 'Confirm passphrase',
-                    ),
                   ),
                   const SizedBox(height: 16),
                   CheckboxListTile(
@@ -128,14 +127,10 @@ class _SetupScreenState extends State<SetupScreen> {
                     controlAffinity: ListTileControlAffinity.leading,
                   ),
                   const SizedBox(height: 8),
-                  FilledButton(
-                    onPressed: _busy ? null : _submit,
-                    child: _busy
-                        ? const SizedBox(
-                            height: 20,
-                            width: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Text('Create my vault'),
+                  BusyButton(
+                    busy: _busy,
+                    label: 'Create my vault',
+                    onPressed: _submit,
                   ),
                 ],
               ),

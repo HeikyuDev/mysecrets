@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../app/vault_controller.dart';
-import '../../generator/password_generator.dart';
 import '../../reminders/rotation_policy.dart';
 import '../../vault/credential.dart';
+import '../widgets/feedback.dart';
+import 'credential_detail_screen.dart';
+import 'credential_form_screen.dart';
+import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   final VaultController controller;
@@ -16,227 +18,159 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  final _search = TextEditingController();
+
+  VaultController get _controller => widget.controller;
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
   Future<void> _addCredential() async {
-    final saved = await showModalBottomSheet<Credential>(
-      context: context,
-      isScrollControlled: true,
-      builder: (_) => _AddCredentialSheet(controller: widget.controller),
+    final sessionOpen = _controller.watchSession();
+    final saved = await Navigator.push<Credential>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CredentialFormScreen(controller: _controller),
+      ),
     );
-    if (saved != null && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Saved ${saved.platform}')),
-      );
+    if (saved != null && mounted && sessionOpen()) {
+      showMessage(context, 'Saved ${saved.platform}');
     }
   }
+
+  void _open(Widget screen) {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
+  }
+
+  List<Credential> _matching(List<Credential> all) {
+    final query = _search.text.trim().toLowerCase();
+    if (query.isEmpty) return all;
+    return all
+        .where((c) =>
+            c.platform.toLowerCase().contains(query) ||
+            c.username.toLowerCase().contains(query))
+        .toList();
+  }
+
+  static bool _isDue(Credential c, DateTime now) => RotationPolicy.isDue(
+      lastChangedUtc: c.lastChangedUtc,
+      policyDays: c.rotationPolicyDays,
+      nowUtc: now);
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: widget.controller,
+      listenable: _controller,
       builder: (context, _) {
-        final credentials = widget.controller.credentials;
         final now = DateTime.now().toUtc();
-        final due = credentials
-            .where((c) => RotationPolicy.isDue(
-                  lastChangedUtc: c.lastChangedUtc,
-                  policyDays: c.rotationPolicyDays,
-                  nowUtc: now,
-                ))
-            .length;
+        final all = _controller.credentials;
+        final visible = _matching(all);
+        final due = all.where((c) => _isDue(c, now)).length;
         return Scaffold(
           appBar: AppBar(
             backgroundColor: Colors.transparent,
             title: Text('mySecrets${due > 0 ? ' ($due due)' : ''}'),
             actions: [
               IconButton(
+                icon: const Icon(Icons.settings_outlined),
+                tooltip: 'Settings',
+                onPressed: () =>
+                    _open(SettingsScreen(controller: _controller)),
+              ),
+              IconButton(
                 icon: const Icon(Icons.lock_outline),
                 tooltip: 'Lock vault',
-                onPressed: widget.controller.lock,
+                onPressed: _controller.lock,
               ),
             ],
           ),
           floatingActionButton: FloatingActionButton(
             onPressed: _addCredential,
+            tooltip: 'Add credential',
             child: const Icon(Icons.add),
           ),
-          body: credentials.isEmpty
-              ? const Center(
-                  child: Text('No credentials yet.\nTap + to add your first one.',
-                      textAlign: TextAlign.center),
-                )
-              : ListView.separated(
-                  padding: const EdgeInsets.all(12),
-                  itemCount: credentials.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 8),
-                  itemBuilder: (context, i) {
-                    final c = credentials[i];
-                    return _CredentialCard(credential: c);
-                  },
+          body: Column(
+            children: [
+              if (_controller.unreadableCount > 0)
+                MaterialBanner(
+                  leading: const Icon(Icons.warning_amber),
+                  content: Text('${_controller.unreadableCount} stored '
+                      'credential(s) are damaged and cannot be shown.'),
+                  actions: const [SizedBox.shrink()],
                 ),
+              if (all.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                  child: TextField(
+                    controller: _search,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    onChanged: (_) {
+                      _controller.autoLock?.touch();
+                      setState(() {});
+                    },
+                    decoration: InputDecoration(
+                      hintText: 'Search',
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: _search.text.isEmpty
+                          ? null
+                          : IconButton(
+                              icon: const Icon(Icons.clear),
+                              tooltip: 'Clear search',
+                              onPressed: () => setState(_search.clear),
+                            ),
+                    ),
+                  ),
+                ),
+              Expanded(child: _list(all, visible, now)),
+            ],
+          ),
         );
       },
     );
   }
-}
 
-class _CredentialCard extends StatelessWidget {
-  final Credential credential;
-
-  const _CredentialCard({required this.credential});
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      child: ListTile(
-        title: Text(credential.platform),
-        subtitle: Text(credential.username),
-        trailing: const Icon(Icons.copy, size: 18),
-        onTap: () async {
-          await Clipboard.setData(ClipboardData(text: credential.password));
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Password copied')),
-            );
-          }
-        },
-      ),
-    );
-  }
-}
-
-class _AddCredentialSheet extends StatefulWidget {
-  final VaultController controller;
-
-  const _AddCredentialSheet({required this.controller});
-
-  @override
-  State<_AddCredentialSheet> createState() => _AddCredentialSheetState();
-}
-
-class _EntropyHint extends StatelessWidget {
-  final GeneratorConfig config;
-
-  const _EntropyHint.config(this.config);
-
-  @override
-  Widget build(BuildContext context) {
-    final bits = PasswordGenerator.entropyBits(config);
-    final label = PasswordGenerator.labelFor(bits).name;
-    return Text('$bits bits — $label',
-        style: Theme.of(context).textTheme.bodySmall);
-  }
-}
-
-class _AddCredentialSheetState extends State<_AddCredentialSheet> {
-  final _formKey = GlobalKey<FormState>();
-  final _platform = TextEditingController();
-  final _username = TextEditingController();
-  final _password = TextEditingController();
-  final _notes = TextEditingController();
-  int _rotationDays = 180;
-  bool _busy = false;
-
-  Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
-    setState(() => _busy = true);
-    await widget.controller.addCredential(
-      platform: _platform.text.trim(),
-      username: _username.text.trim(),
-      password: _password.text,
-      notes: _notes.text.trim().isEmpty ? null : _notes.text.trim(),
-      rotationPolicyDays: _rotationDays,
-    );
-    if (mounted) Navigator.pop(context, null);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.only(
-        left: 16,
-        right: 16,
-        top: 16,
-        bottom: MediaQuery.of(context).viewInsets.bottom + 16,
-      ),
-      child: Form(
-        key: _formKey,
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('New credential',
-                  style: Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height: 16),
-              TextFormField(
-                controller: _platform,
-                textCapitalization: TextCapitalization.words,
-                validator: (v) =>
-                    (v == null || v.trim().isEmpty) ? 'Required' : null,
-                decoration: const InputDecoration(
-                    labelText: 'Platform (e.g. GitHub)'),
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _username,
-                validator: (v) =>
-                    (v == null || v.trim().isEmpty) ? 'Required' : null,
-                decoration: const InputDecoration(
-                    labelText: 'Username or email'),
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _password,
-                validator: (v) =>
-                    (v == null || v.isEmpty) ? 'Required' : null,
-                decoration: InputDecoration(
-                  labelText: 'Password',
-                  suffixIcon: IconButton(
-                    icon: const Icon(Icons.casino_outlined),
-                    tooltip: 'Generate strong password',
-                    onPressed: () {
-                      const config = GeneratorConfig();
-                      setState(() {
-                        _password.text = PasswordGenerator.generate(config);
-                      });
-                    },
-                  ),
-                ),
-              ),
-              const SizedBox(height: 4),
-              _EntropyHint.config(const GeneratorConfig()),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<int>(
-                initialValue: _rotationDays,
-                decoration: const InputDecoration(
-                    labelText: 'Remind me to rotate every'),
-                items: const [
-                  DropdownMenuItem(value: 90, child: Text('90 days')),
-                  DropdownMenuItem(value: 180, child: Text('180 days')),
-                  DropdownMenuItem(value: 365, child: Text('365 days')),
-                ],
-                onChanged: (v) => setState(() => _rotationDays = v!),
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _notes,
-                maxLines: 2,
-                decoration: const InputDecoration(labelText: 'Notes (optional)'),
-              ),
-              const SizedBox(height: 16),
-              FilledButton(
-                onPressed: _busy ? null : _save,
-                child: _busy
-                    ? const SizedBox(
-                        height: 20,
-                        width: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Text('Save credential'),
-              ),
-            ],
-          ),
+  Widget _list(List<Credential> all, List<Credential> visible, DateTime now) {
+    if (visible.isEmpty) {
+      return Center(
+        child: Text(
+          all.isEmpty
+              ? 'No credentials yet.\nTap + to add your first one.'
+              : 'No matches.',
+          textAlign: TextAlign.center,
         ),
-      ),
+      );
+    }
+    return ListView.builder(
+      // Leaves room for the floating button under the last card.
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 88),
+      itemCount: visible.length,
+      itemBuilder: (context, i) {
+        final c = visible[i];
+        return Card(
+          key: ValueKey(c.id),
+          child: ListTile(
+            leading: _isDue(c, now)
+                ? Icon(Icons.warning_amber,
+                    color: Theme.of(context).colorScheme.error,
+                    semanticLabel: 'Due for rotation')
+                : const Icon(Icons.key),
+            title: Text(c.platform),
+            subtitle: Text(c.username),
+            trailing: IconButton(
+              icon: const Icon(Icons.copy),
+              tooltip: 'Copy password',
+              onPressed: () =>
+                  copyWithFeedback(context, 'Password', c.password),
+            ),
+            onTap: () => _open(CredentialDetailScreen(
+                controller: _controller, credentialId: c.id)),
+          ),
+        );
+      },
     );
   }
 }

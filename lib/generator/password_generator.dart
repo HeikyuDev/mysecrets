@@ -75,6 +75,23 @@ class PasswordGenerator {
     return config.length * (log(setSize) / log(2));
   }
 
+  /// Rough upper-bound entropy of a typed password. Repeated characters and
+  /// simple runs ("aaa", "123", "cba") add nothing.
+  static double estimateBits(String password) {
+    if (password.isEmpty) return 0;
+    var setSize = 0;
+    if (password.contains(RegExp('[A-Z]'))) setSize += upper.length;
+    if (password.contains(RegExp('[a-z]'))) setSize += lower.length;
+    if (password.contains(RegExp('[0-9]'))) setSize += digits.length;
+    if (password.contains(RegExp('[^A-Za-z0-9]'))) setSize += symbols.length;
+    final units = password.codeUnits;
+    var effective = 1;
+    for (var i = 1; i < units.length; i++) {
+      if ((units[i] - units[i - 1]).abs() > 1) effective++;
+    }
+    return effective * (log(setSize) / log(2));
+  }
+
   static StrengthLabel labelFor(double bits) {
     if (bits < 60) return StrengthLabel.weak;
     if (bits < 100) return StrengthLabel.good;

@@ -5,10 +5,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../vault/keys/vault_key_store.dart';
 
-/// Port for storing the DEK in OS-protected storage so biometric/PIN gates
-/// can unlock without the master passphrase. The OS (Keychain/Keystore)
-/// enforces the user-presence check; we never persist plaintext of any kind
-/// outside this protection.
+/// Port for storing a copy of the DEK in OS-protected storage so biometric/PIN
+/// gates can unlock without the master passphrase.
 abstract class QuickUnlockStore {
   Future<bool> get isEnrolled;
 
@@ -19,15 +17,16 @@ abstract class QuickUnlockStore {
   Future<void> clear();
 }
 
-/// User-presence access control: the OS requires the enrolled biometric or
-/// device passcode before this item can be read.
+/// Encrypts the copy with a hardware-backed Keychain/Keystore key. The user
+/// presence check (biometric or PIN) is enforced by the app, not by the OS.
 class SecureQuickUnlockStore implements QuickUnlockStore {
   final FlutterSecureStorage _storage;
 
   SecureQuickUnlockStore({FlutterSecureStorage? storage})
       : _storage = storage ??
             const FlutterSecureStorage(
-                aOptions: AndroidOptions(),
+                // Shares its storage with SecureKeyStore: never erase on error.
+                aOptions: AndroidOptions(resetOnError: false),
                 iOptions: IOSOptions(
                     accessibility:
                         KeychainAccessibility.first_unlock_this_device));
