@@ -49,3 +49,6 @@ app.*.map.json
 
 # SDD local registry
 .atl/
+
+# CodeGraph local index
+.codegraph/

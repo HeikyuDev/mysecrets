@@ -2,9 +2,10 @@
     <!-- Rotation reminders (renewal-reminders): Android 13+ runtime permission. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application
-        android:label="mysecrets"
+        android:label="mySecrets"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false">
         <activity
             android:name=".MainActivity"
             android:exported="true"
