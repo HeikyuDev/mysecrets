@@ -28,46 +28,59 @@ without trusting any cloud.
 
 ## Features
 
-| Feature | Status | How it works |
-|---------|--------|--------------|
-| Encrypted local vault | ✅ done | AES-GCM payload, KEK-wrapped DEK in secure storage |
-| Master passphrase setup | ✅ done | Strength meter + explicit *no recovery* acknowledgment |
-| Lock / unlock lifecycle | ✅ done | Locks on demand; wrong passphrase never decrypts |
-| Encrypted manual backup | ✅ done | Self-contained `.mysenc` file, restorable on any device |
-| Zero network | ✅ guard-tested | Release manifest requests no `INTERNET` permission |
-| Biometric / PIN gate | ✅ done | Biometric primary, 6-digit PIN fallback, 60s auto-lock |
-| Password & passphrase generator | ✅ done | CSPRNG + entropy meter + one-tap Generate |
-| Rotation computation + due badge | ✅ done | Pure policy math + NotifierPort, badge on home |
-| OS notifications | ✅ done | flutter_local_notifications, idempotent per-credential ids + weekly recheck |
+| Feature | How it works |
+|---------|--------------|
+| Encrypted local vault | AES-GCM payload, KEK-wrapped DEK in secure storage |
+| Credentials | Add, search, view, copy, edit and delete |
+| Generator | Passwords (length, character classes) and passphrases, with entropy |
+| Quick unlock (optional) | Biometrics or a 6-digit PIN; the master passphrase always works too |
+| Auto-lock | When the app leaves the screen or after 60 s without activity |
+| Encrypted backup | Export and import a `.mysenc` file from Settings |
+| Rotation reminders | Badge in the list plus a system notification |
+| Zero network | The release manifest requests no `INTERNET` permission (guard-tested) |
+
+### Known limitations
+
+- Rotation notifications are posted when the vault is unlocked, not while the
+  app is closed. Scheduling them would store platform names in plaintext.
+- A copied password is cleared after 30 seconds if the app is open. Android
+  does not let background apps read the clipboard, so otherwise it is cleared
+  the next time you open mySecrets.
+- Not yet validated on a real device: biometrics, notifications, file picker.
 
 ## Security model
 
 ```
 Master passphrase ──Argon2id──> KEK ──wraps──> DEK ──AES-GCM──> vault data
-                                   (salt + params live in the versioned vault header)
 ```
 
-The design keeps **what you know** (the passphrase) strictly separated from
-**where it lives** (the Data Encryption Key stored via hardware-backed
-Keychain/Keystore). Databases only ever store ciphertext blobs — there are no
-plaintext columns, and a regression test asserts it stays that way.
+The local vault stores its salt next to the wrapped DEK, and the Argon2id
+parameters are app constants. `.mysenc` backups carry their salt and parameters
+in a versioned header.
+
+The database stores each credential as one encrypted blob. Only the random id,
+the timestamps and the rotation interval are outside it.
 
 - Forgetting the master passphrase means **the data is gone** — on purpose.
   No backdoors, no reset, no recovery keys.
-- The export flow requires re-entering the master passphrase, so the resulting
-  `.mysenc` is self-contained and safe wherever you keep it.
+- Exporting asks for the master passphrase and checks it first, so a typo cannot
+  produce a backup you cannot open. The file is as strong as that passphrase.
+- Screenshots are blocked, copied passwords are marked as sensitive, and Android
+  cloud backup is disabled.
+- Key derivation runs off the UI thread.
 
 ### Quick unlock
 
-After setup you enroll a **6-digit PIN**; the OS stores a copy of the DEK under
-user-presence protection (Keychain / Keystore). Daily unlocking is then:
+After setup you can enroll a **6-digit PIN**. A copy of the DEK is then kept in
+storage encrypted with a Keystore/Keychain key.
 
-- **Biometric first** (fingerprint / face via the platform prompt).
-- **PIN fallback**, verified against a salted PBKDF2 hash — only the hash is
-  stored, and wrong attempts trigger progressive backoff (2^attempt seconds).
-- Without quick unlock enrolled, unlock falls back to the master passphrase.
-- **Auto-lock**: the vault locks on backgrounding or after 60 seconds of
-  inactivity. Locking wipes plaintext keys from memory.
+- The PIN or biometric check is enforced **by the app**, not by the OS. Someone
+  with full control of the unlocked device (root) could bypass it. For the
+  strictest setup, skip quick unlock and use only the master passphrase.
+- The PIN is verified against a salted PBKDF2 hash. Each wrong attempt doubles
+  the wait, up to 64 seconds, and the count survives restarts. After 10 wrong
+  PINs in a row, only biometrics or the master passphrase work.
+- Locking wipes the DEK and closes every open screen.
 
 ## Quick path
 
@@ -77,7 +90,7 @@ git clone https://github.com/HeikyuDev/mysecrets.git
 cd mysecrets
 flutter pub get
 
-# 2. Run the test suite (45+ tests) and static analysis
+# 2. Run the test suite and static analysis
 flutter test
 flutter analyze
 
@@ -98,22 +111,23 @@ flutter run
 | `lib/vault/export/` | `.mysenc` export / restore |
 | `lib/generator/` | CSPRNG password + passphrase generation, entropy meter |
 | `lib/reminders/` | Rotation policy math, reminder service, OS adapter (POST_NOTIFICATIONS) |
-| `lib/access/` | Gate controller, PIN hashing, quick-unlock DEK store, biometric port, auto-lock |
-| `lib/data/` | Drift (SQLite) schema — blobs only, no plaintext columns |
-| `lib/app/` + `lib/ui/` | `VaultController` state + setup / gate enroll / gate / home screens |
+| `lib/access/` | Gate controller, PIN hashing and backoff, quick-unlock DEK store, biometric port, auto-lock |
+| `lib/data/` | Drift (SQLite) schema — encrypted credential blob plus id, timestamps and rotation interval |
+| `lib/app/` + `lib/ui/` | `VaultController` state, screens and shared widgets |
 | `test/` | Unit, integration, widget, and zero-network guard tests |
 
 ## Stack
 
 Flutter 3.47 (Dart) · drift (SQLite) · pointycastle (Argon2id + AES-GCM) ·
 flutter_secure_storage (hardware-backed keys) · local_auth (biometric gate) ·
-flutter_local_notifications (rotation reminders)
+flutter_local_notifications (rotation reminders) ·
+file_picker (backup files)
 
 ## Roadmap
 
 1. ~~`secure-access` — biometric + PIN gate, auto-lock~~ ✅ shipped
 2. ~~`renewal-reminders` — OS notification adapter on top of the due engine~~ ✅ shipped
-3. Real-device validation pass (biometrics + notifications on Android)
+3. Real-device validation pass (biometrics, notifications, file picker)
 
 Each capability is planned as a spec (proposal → spec → design → tasks) before
 implementation. vault-core, the encrypted storage engine, is already built.
